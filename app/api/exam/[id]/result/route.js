@@ -32,10 +32,6 @@ export async function GET(request, { params }) {
   const countsTowardMerit = !isPracticeMode && exam.type !== "practice";
   const practiceAfterOfficial = isPracticeMode && hasOfficialAttempt;
 
-  // FIX: আগে (isWindowed && countsTowardMerit && !windowClosed) দিয়ে সাবমিটের পরও
-  // প্রশ্ন/উত্তর আটকে রাখা হতো। এখন শুধু:
-  // 1) retake practice হলে score-only, অথবা
-  // 2) exam-এ explicitly showAnswersImmediately === false দেওয়া থাকলে score-only।
   const lockDetails =
     practiceAfterOfficial ||
     exam.showAnswersImmediately === false ||
@@ -61,11 +57,22 @@ export async function GET(request, { params }) {
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
+  // FIX: পরীক্ষার উইন্ডো খোলা থাকলে সাবমিটের পর সাথে সাথে মেরিট লিস্ট আটকে রাখা হলো;
+  // উইন্ডো শেষ হলে (বা non-windowed এক্সাম হলে) মেরিট আসবে।
+  const isWindowed = !!(exam.startAt && exam.endAt);
+  const endMs =
+    typeof exam.endAt?.toMillis === "function"
+      ? exam.endAt.toMillis()
+      : typeof exam.endAt === "number"
+        ? exam.endAt
+        : null;
+  const windowClosed = !isWindowed || (endMs !== null && Date.now() >= endMs);
+  const canShowMerit = countsTowardMerit && windowClosed;
+
   let merit = [];
   let stats = {};
-  if (countsTowardMerit) {
+  if (canShowMerit) {
     try {
-      // FIX: এক্সাম চলাকালীন merit/stats publish না হয়ে থাকলে যেন পুরো result 500 না খায়
       const analytics = await getOrPublishAnalytics(examId, questions);
       merit = analytics.merit ?? [];
       stats = analytics.stats ?? {};
@@ -85,8 +92,10 @@ export async function GET(request, { params }) {
     answers: attempt.answers,
     questions,
     merit,
+    meritLocked: countsTowardMerit && !windowClosed,
     stats,
     detailsLocked: false,
   });
 }
+
 

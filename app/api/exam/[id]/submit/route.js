@@ -70,7 +70,7 @@ export async function POST(request, { params }) {
 
       const lockedChoice = existing?.subjectChoice ?? null;
       const questions = filterForChoice(lockedChoice);
-      const scored = scoreAttempt(questions, clientAnswers, negativeMarking);
+      const scored = scoreAttempt(questions, finalAnswers, negativeMarking);
 
       const submittedAtMs = pastDeadline ? existing.deadline : Date.now();
 
@@ -81,7 +81,7 @@ export async function POST(request, { params }) {
         examId,
         isPractice: false,
         status: "submitted",
-        answers: clientAnswers,
+        answers: finalAnswers,
         ...scored,
         // FIX: was a raw epoch-ms number (Date.now()) — Firestore console
         // just shows that as a plain Number, not a date. Wrapping it in

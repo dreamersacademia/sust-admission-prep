@@ -3,27 +3,6 @@ import { adminDb, verifyRequest } from "@/lib/server/firebaseAdmin";
 import { finalizeIfOverdue } from "@/lib/server/examFinalize";
 import { getOrPublishAnalytics } from "@/lib/server/examAnalytics";
 
-/**
- * GET /api/exam/[id]/result?mode=practice
- *
- * Mirrors the two-stage reveal built into the frontend
- * (app/result/[id]/page.jsx's `detailsLocked`), except this is the real
- * enforcement — a student calling this endpoint directly while a live
- * exam's window is still open gets the immediate score only.
- *
- * Rules encoded here (per the spec's clarification):
- *   - Official (non-practice) result: score-only while the window is
- *     open, full detail + video + merit FOREVER once it closes — never
- *     re-locked, never expires.
- *   - Practice attempt on an exam you've ALREADY officially completed
- *     (the "পুনরায় প্র্যাকটিস করো" retake button): score-only, always —
- *     the full breakdown already lives permanently in the official
- *     result, no need to duplicate it.
- *   - Practice attempt on an exam you NEVER officially took (a missed
- *     live exam, taken as practice for the first time): full detail
- *     immediately, minus merit — this is the student's only exposure to
- *     the answers, so it should teach, not just score.
- */
 export async function GET(request, { params }) {
   const decoded = await verifyRequest(request);
   if (!decoded) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -50,16 +29,19 @@ export async function GET(request, { params }) {
   }
   const attempt = attemptSnap.data();
 
-  const isWindowed = exam.startAt && exam.endAt;
-  const windowClosed = !isWindowed || Date.now() >= exam.endAt.toMillis();
   const countsTowardMerit = !isPracticeMode && exam.type !== "practice";
-
-  // A practice run on an exam you already officially completed: the full
-  // breakdown lives permanently under the official result, so this one
-  // is score-only, unconditionally — see the rule above.
   const practiceAfterOfficial = isPracticeMode && hasOfficialAttempt;
 
-if (practiceAfterOfficial || (isWindowed && countsTowardMerit && !windowClosed)) {
+  // FIX: আগে (isWindowed && countsTowardMerit && !windowClosed) দিয়ে সাবমিটের পরও
+  // প্রশ্ন/উত্তর আটকে রাখা হতো। এখন শুধু:
+  // 1) retake practice হলে score-only, অথবা
+  // 2) exam-এ explicitly showAnswersImmediately === false দেওয়া থাকলে score-only।
+  const lockDetails =
+    practiceAfterOfficial ||
+    exam.showAnswersImmediately === false ||
+    (!isPracticeMode && attempt.status !== "submitted");
+
+  if (lockDetails) {
     return NextResponse.json({
       correctCount: attempt.correctCount,
       wrongCount: attempt.wrongCount ?? null,
@@ -71,15 +53,10 @@ if (practiceAfterOfficial || (isWindowed && countsTowardMerit && !windowClosed))
     });
   }
 
-  // Full reveal — either the window has closed (official result, stays
-  // this way forever), or this is a first-time missed-exam practice run.
-const questionsSnap = await adminDb
+  const questionsSnap = await adminDb
     .collection("exams").doc(examId)
     .collection("questions")
     .get();
-  // Same ordering fix as the other two question-reading routes — keeps
-  // "প্রশ্ন ৩" in the result matching the "প্রশ্ন ৩" the student actually
-  // answered during the exam, instead of a re-shuffled order.
   const questions = questionsSnap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -87,12 +64,18 @@ const questionsSnap = await adminDb
   let merit = [];
   let stats = {};
   if (countsTowardMerit) {
-    const analytics = await getOrPublishAnalytics(examId, questions);
-    merit = analytics.merit;
-    stats = analytics.stats;
+    try {
+      // FIX: এক্সাম চলাকালীন merit/stats publish না হয়ে থাকলে যেন পুরো result 500 না খায়
+      const analytics = await getOrPublishAnalytics(examId, questions);
+      merit = analytics.merit ?? [];
+      stats = analytics.stats ?? {};
+    } catch {
+      merit = [];
+      stats = {};
+    }
   }
 
-return NextResponse.json({
+  return NextResponse.json({
     correctCount: attempt.correctCount,
     wrongCount: attempt.wrongCount ?? null,
     skippedCount: attempt.skippedCount ?? null,
@@ -106,3 +89,4 @@ return NextResponse.json({
     detailsLocked: false,
   });
 }
+
